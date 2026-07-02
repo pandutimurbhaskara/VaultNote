@@ -1,0 +1,93 @@
+{
+  "tabs": {
+    "notes": "Notes",
+    "capture": "Capture",
+    "expenses": "Expenses",
+    "search": "Search"
+  },
+  "common": {
+    "save": "Save",
+    "cancel": "Cancel",
+    "confirm": "Confirm",
+    "approve": "Approve",
+    "decline": "Decline",
+    "delete": "Delete",
+    "edit": "Edit",
+    "retry": "Retry",
+    "done": "Done",
+    "loading": "Loading…"
+  },
+  "notes": {
+    "emptyTitle": "No notes yet",
+    "emptyBody": "Create your first note, or record a voice memo from the Capture tab.",
+    "newNote": "New note",
+    "untitled": "Untitled",
+    "searchPlaceholder": "Filter by title…",
+    "deleteConfirm": "Delete this note? The Markdown file will be removed from your vault.",
+    "tags": "Tags"
+  },
+  "capture": {
+    "record": "Record voice note",
+    "stop": "Stop",
+    "scanReceipt": "Scan receipt",
+    "listening": "Listening…",
+    "transcribing": "Transcribing on device…",
+    "modelRequiredTitle": "AI model required",
+    "modelRequiredBody": "This feature runs entirely on your device. Download the required model once, then it works offline forever.",
+    "downloadModel": "Download model",
+    "manualInstead": "Enter manually instead"
+  },
+  "review": {
+    "transcriptTitle": "Review transcript",
+    "transcriptHint": "Check and edit the text before saving. Nothing is stored until you confirm.",
+    "expenseTitle": "Review expense",
+    "expenseHint": "Check the extracted details before saving. Nothing is stored until you approve.",
+    "lowConfidence": "Some fields may be inaccurate — please double-check.",
+    "merchant": "Merchant",
+    "amount": "Amount",
+    "date": "Date",
+    "category": "Category",
+    "items": "Items",
+    "total": "Total",
+    "totalMismatch": "Line items don't add up to the total. Adjust items or the total."
+  },
+  "expenses": {
+    "emptyTitle": "No expenses yet",
+    "emptyBody": "Scan a receipt, speak a spending note, or add one manually.",
+    "addManual": "Add expense",
+    "analytics": "Analytics",
+    "thisWeek": "This week",
+    "thisMonth": "This month",
+    "customRange": "Custom range",
+    "totalSpend": "Total spend",
+    "byCategory": "By category",
+    "trend": "Trend"
+  },
+  "search": {
+    "placeholder": "Search your notes by meaning…",
+    "indexing": "Indexing notes… {{count}} remaining",
+    "noResults": "No good matches",
+    "noResultsHint": "Try different wording — search works by meaning, not exact words."
+  },
+  "settings": {
+    "title": "Settings",
+    "theme": "Theme",
+    "themeSystem": "System",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "currency": "Currency",
+    "locale": "Locale",
+    "categories": "Categories",
+    "models": "AI models",
+    "storageUsed": "{{size}} used",
+    "deleteModel": "Delete model",
+    "downloadConsent": "Download uses the network once. Everything else stays on your device."
+  },
+  "errors": {
+    "storageFull": "Your device is low on storage. Free up space and try again.",
+    "modelMissing": "The required AI model isn't installed.",
+    "modelCorrupt": "The downloaded model failed verification. Please re-download it.",
+    "inferenceFailed": "On-device processing failed. You can retry or enter the details manually.",
+    "generic": "Something went wrong. Your data was not changed."
+  }
+}
