@@ -1,18 +1,69 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
+import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+import '@/i18n';
+
+import { initAi } from '@/ai/orchestrator';
+import { getDb } from '@/db';
+import { useSettingsStore } from '@/stores/settings';
+import { ThemeProvider, useAppTheme } from '@/theme/provider';
 
 SplashScreen.preventAutoHideAsync();
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
+export default function RootLayout() {
+  const hydrated = useSettingsStore((state) => state.hydrated);
+  const settings = useSettingsStore((state) => state.settings);
+  const [bootError, setBootError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    async function bootstrap() {
+      try {
+        initAi();
+        await getDb(); // opens + migrates
+        await useSettingsStore.getState().hydrate();
+      } catch (error) {
+        setBootError(error instanceof Error ? error : new Error(String(error)));
+      } finally {
+        SplashScreen.hideAsync();
+      }
+    }
+    void bootstrap();
+  }, []);
+
+  if (bootError) {
+    // Deliberately minimal: boot failures are unrecoverable programming or
+    // storage errors; surface the message rather than a dead splash screen.
+    throw bootError;
+  }
+
+  if (!hydrated) {
+    return null; // splash screen still visible
+  }
+
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
+    <ThemeProvider
+      initialMode={settings.themeMode}
+      onModeChange={(mode) => void useSettingsStore.getState().update('themeMode', mode)}>
+      <RootStack />
     </ThemeProvider>
+  );
+}
+
+function RootStack() {
+  const { tokens } = useAppTheme();
+  const { t } = useTranslation();
+
+  return (
+    <Stack
+      screenOptions={{
+        headerStyle: { backgroundColor: tokens.surface },
+        headerTintColor: tokens.textPrimary,
+        contentStyle: { backgroundColor: tokens.background },
+      }}>
+      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="settings/index" options={{ title: t('settings.title') }} />
+    </Stack>
   );
 }

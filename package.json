@@ -5,6 +5,7 @@
   "packageManager": "pnpm@10.24.0",
   "dependencies": {
     "@expo/ui": "~57.0.7",
+    "@expo/vector-icons": "^15.1.1",
     "@op-engineering/op-sqlite": "^17.1.2",
     "@shopify/react-native-skia": "^2.10.0",
     "expo": "~57.0.8",
