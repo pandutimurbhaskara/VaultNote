@@ -5,7 +5,7 @@
  * time, 4-char id suffix guarantees uniqueness. Renaming a note's title does
  * NOT rename its file; the frontmatter `id` is the stable key.
  */
-import { v7 as uuidv7 } from 'uuid';
+import { uuidv7 } from '@/lib/ids';
 
 const MAX_SLUG_LENGTH = 40;
 
