@@ -9,6 +9,7 @@ import { initAi } from '@/ai/orchestrator';
 import { getDb } from '@/db';
 import { useSettingsStore } from '@/stores/settings';
 import { ThemeProvider, useAppTheme } from '@/theme/provider';
+import { useVaultReconciler } from '@/vault/use-reconciler';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -54,6 +55,9 @@ export default function RootLayout() {
 function RootStack() {
   const { tokens } = useAppTheme();
   const { t } = useTranslation();
+  // Launch + foreground vault↔db reconciliation (FR-003); mounted only after
+  // bootstrap completes, so the DB is guaranteed ready.
+  useVaultReconciler();
 
   return (
     <Stack
