@@ -67,6 +67,7 @@ function RootStack() {
         contentStyle: { backgroundColor: tokens.background },
       }}>
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="note/[id]" options={{ title: '' }} />
       <Stack.Screen name="settings/index" options={{ title: t('settings.title') }} />
     </Stack>
   );
