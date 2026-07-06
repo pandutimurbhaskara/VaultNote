@@ -42,7 +42,15 @@ function fileNameOf(url: string): string {
  * missing resources, which would bypass the network-consent gate.
  */
 export async function modelsReady(keys: ModelKey[]): Promise<boolean> {
-  const downloaded = await ExpoResourceFetcher.listDownloadedFiles();
+  let downloaded: string[];
+  try {
+    downloaded = await ExpoResourceFetcher.listDownloadedFiles();
+  } catch {
+    // Fresh install: the react-native-executorch/ downloads directory is only
+    // created by the first fetch — its absence simply means nothing is
+    // installed yet.
+    return false;
+  }
   return keys.every((key) => {
     const entry = MODEL_MANIFEST.find((candidate) => candidate.key === key);
     if (!entry) return false;
