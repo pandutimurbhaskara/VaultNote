@@ -12,8 +12,10 @@ import {
   type VADConfig,
 } from 'react-native-executorch';
 
+import { ExpoResourceFetcher } from 'react-native-executorch-expo-resource-fetcher';
+
 import { startAudioCapture, type AudioCaptureSession } from '@/ai/audio-capture';
-import { manifestEntry } from '@/ai/model-manifest';
+import { MODEL_MANIFEST, manifestEntry } from '@/ai/model-manifest';
 import { orchestrator } from '@/ai/orchestrator';
 import { buildExpenseExtractionMessages } from '@/ai/prompts';
 import {
@@ -24,7 +26,31 @@ import {
 import { getDb } from '@/db';
 import { VaultNoteError } from '@/lib/errors';
 import { useSettingsStore } from '@/stores/settings';
-import type { Category, ExpenseProposal, TranscriptProposal } from '@/types';
+import type { Category, ExpenseProposal, ModelKey, TranscriptProposal } from '@/types';
+
+// ---------------------------------------------------------------------------
+// Readiness (gates AI entry points — FR-019/FR-021)
+// ---------------------------------------------------------------------------
+
+function fileNameOf(url: string): string {
+  return url.split('/').pop() ?? url;
+}
+
+/**
+ * True when every resource of each listed model is already on disk. MUST be
+ * checked before loading a module: ExecuTorch module loaders auto-download
+ * missing resources, which would bypass the network-consent gate.
+ */
+export async function modelsReady(keys: ModelKey[]): Promise<boolean> {
+  const downloaded = await ExpoResourceFetcher.listDownloadedFiles();
+  return keys.every((key) => {
+    const entry = MODEL_MANIFEST.find((candidate) => candidate.key === key);
+    if (!entry) return false;
+    return entry.sources.every((source) =>
+      downloaded.some((file) => file.endsWith(fileNameOf(source)))
+    );
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Speech-to-text (T027)

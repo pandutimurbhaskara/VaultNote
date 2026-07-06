@@ -68,6 +68,14 @@ function RootStack() {
       }}>
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="note/[id]" options={{ title: '' }} />
+      <Stack.Screen
+        name="review/transcript"
+        options={{ title: t('review.transcriptTitle'), gestureEnabled: false }}
+      />
+      <Stack.Screen
+        name="review/expense"
+        options={{ title: t('review.expenseTitle'), gestureEnabled: false }}
+      />
       <Stack.Screen name="settings/index" options={{ title: t('settings.title') }} />
     </Stack>
   );

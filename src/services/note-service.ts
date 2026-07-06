@@ -70,8 +70,14 @@ export async function read(id: NoteId): Promise<Note> {
   return { ...meta, body };
 }
 
-export async function create(input: CreateNoteInput): Promise<Note> {
-  const db = await getDb();
+export interface PreparedNote {
+  note: Note;
+  content: string;
+  contentHash: string;
+}
+
+/** Build identity + file content for a new note (no I/O). */
+export async function prepareNote(input: CreateNoteInput): Promise<PreparedNote> {
   const now = new Date();
   const nowIso = now.toISOString();
   const id = newNoteId();
@@ -89,23 +95,38 @@ export async function create(input: CreateNoteInput): Promise<Note> {
     source,
   };
   const content = serializeNote(frontmatter, input.body);
+  return {
+    note: { id, fileName, title, source, tags, createdAt: nowIso, updatedAt: nowIso, body: input.body },
+    content,
+    contentHash: await sha256(content),
+  };
+}
+
+/** Index rows for a prepared note; caller owns the surrounding transaction. */
+export async function insertNoteRows(db: DB, prepared: PreparedNote): Promise<void> {
+  const { note, contentHash } = prepared;
+  await db.execute(
+    `INSERT INTO notes (id, file_name, title, source, content_hash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [note.id, note.fileName, note.title, note.source, contentHash, note.createdAt, note.updatedAt]
+  );
+  await replaceTags(db, note.id, note.tags);
+  await enqueueEmbedding(db, note.id, note.updatedAt);
+}
+
+export async function create(input: CreateNoteInput): Promise<Note> {
+  const db = await getDb();
+  const prepared = await prepareNote(input);
 
   // 1. File first (atomic).
-  await writeNoteFile(fileName, content);
+  await writeNoteFile(prepared.note.fileName, prepared.content);
 
   // 2. Then the index, in one transaction.
-  const contentHash = await sha256(content);
   await inTransaction(db, async () => {
-    await db.execute(
-      `INSERT INTO notes (id, file_name, title, source, content_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, fileName, title, source, contentHash, nowIso, nowIso]
-    );
-    await replaceTags(db, id, tags);
-    await enqueueEmbedding(db, id, nowIso);
+    await insertNoteRows(db, prepared);
   });
 
-  return { id, fileName, title, source, tags, createdAt: nowIso, updatedAt: nowIso, body: input.body };
+  return prepared.note;
 }
 
 export async function update(id: NoteId, patch: UpdateNotePatch): Promise<Note> {
