@@ -48,14 +48,17 @@
   },
   "devDependencies": {
     "@testing-library/react-native": "^14.0.1",
+    "@types/better-sqlite3": "^7.6.13",
     "@types/jest": "^30.0.0",
     "@types/react": "~19.2.2",
+    "better-sqlite3": "^13.0.1",
     "eslint": "^9.39.5",
     "eslint-config-expo": "^57.0.0",
     "eslint-config-prettier": "^10.1.8",
     "jest": "^29.7.0",
     "jest-expo": "~57.0.2",
     "prettier": "^3.9.6",
+    "sqlite-vec": "^0.1.9",
     "typescript": "~6.0.3"
   },
   "op-sqlite": {
@@ -71,5 +74,10 @@
     "typecheck": "tsc --noEmit",
     "test": "jest"
   },
-  "private": true
+  "private": true,
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3"
+    ]
+  }
 }
