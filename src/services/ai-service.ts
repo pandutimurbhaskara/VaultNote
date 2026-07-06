@@ -5,7 +5,9 @@
  * every result is a transient proposal for a review screen (Principle III).
  */
 import {
+  LLMModule,
   SpeechToTextModule,
+  fixAndValidateStructuredOutput,
   type SpeechToTextModelConfig,
   type VADConfig,
 } from 'react-native-executorch';
@@ -13,8 +15,16 @@ import {
 import { startAudioCapture, type AudioCaptureSession } from '@/ai/audio-capture';
 import { manifestEntry } from '@/ai/model-manifest';
 import { orchestrator } from '@/ai/orchestrator';
+import { buildExpenseExtractionMessages } from '@/ai/prompts';
+import {
+  expenseExtractionSchema,
+  toExpenseProposal,
+  type ExtractionContext,
+} from '@/ai/schemas';
+import { getDb } from '@/db';
 import { VaultNoteError } from '@/lib/errors';
-import type { TranscriptProposal } from '@/types';
+import { useSettingsStore } from '@/stores/settings';
+import type { Category, ExpenseProposal, TranscriptProposal } from '@/types';
 
 // ---------------------------------------------------------------------------
 // Speech-to-text (T027)
@@ -124,4 +134,101 @@ export async function startTranscription(options: TranscribeOptions): Promise<Li
       await finish();
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Expense extraction LLM (T029, FR-026; parseReceipt reuses this in T038)
+// ---------------------------------------------------------------------------
+
+type LlmNamedSources = Parameters<typeof LLMModule.fromModelName>[0];
+
+let llm: LLMModule | null = null;
+let llmBusy = false;
+let llmRegistered = false;
+
+function registerLlm(): void {
+  if (llmRegistered) return;
+  llmRegistered = true;
+  orchestrator.register({
+    key: 'llm',
+    weight: 'heavy', // sub-1B quantized, but peak RAM unpublished (R3 gate)
+    isBusy: () => llmBusy,
+    async load() {
+      llm = await LLMModule.fromModelName(manifestEntry('llm').config as LlmNamedSources);
+    },
+    async unload() {
+      llm?.delete();
+      llm = null;
+    },
+  });
+}
+
+async function extractionContext(sourceKind: 'voice' | 'receipt'): Promise<ExtractionContext> {
+  const { currency, locale } = useSettingsStore.getState().settings;
+  const db = await getDb();
+  const result = await db.execute(
+    'SELECT id, name, color_key, is_default, sort_order FROM categories ORDER BY sort_order'
+  );
+  const categories: Category[] = (result.rows ?? []).map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    colorKey: String(row.color_key),
+    isDefault: Number(row.is_default) === 1,
+    sortOrder: Number(row.sort_order),
+  }));
+  return {
+    currency,
+    locale,
+    today: new Date().toISOString().slice(0, 10),
+    categories,
+    sourceKind,
+  };
+}
+
+/** Run the LLM once and validate/repair its output against the schema. */
+async function runExtraction(
+  sourceText: string,
+  context: ExtractionContext
+): Promise<ExpenseProposal | null> {
+  const module = llm;
+  if (!module) {
+    throw new VaultNoteError('MODEL_MISSING', 'Extraction model failed to load');
+  }
+  const messages = buildExpenseExtractionMessages(sourceText, context);
+  llmBusy = true;
+  try {
+    const raw = await module.generate(messages);
+    const extraction = fixAndValidateStructuredOutput(raw, expenseExtractionSchema);
+    return toExpenseProposal(extraction, sourceText, context);
+  } finally {
+    llmBusy = false;
+  }
+}
+
+/**
+ * Detect a spending mention in a confirmed transcript and propose a
+ * structured expense (FR-026). Returns null when the text contains no
+ * spending event. Structured output is prompt-based → retry once before
+ * failing (research.md R2).
+ */
+export async function detectExpense(transcript: string): Promise<ExpenseProposal | null> {
+  if (!transcript.trim()) return null;
+  registerLlm();
+  const context = await extractionContext('voice');
+
+  return orchestrator.withModel('llm', async () => {
+    try {
+      return await runExtraction(transcript, context);
+    } catch (firstError) {
+      try {
+        return await runExtraction(transcript, context);
+      } catch {
+        throw VaultNoteError.wrap(
+          firstError,
+          'INFERENCE_FAILED',
+          'Expense extraction produced no valid result'
+        );
+      }
+    }
+  });
 }
