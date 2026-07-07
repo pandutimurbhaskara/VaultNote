@@ -1,0 +1,41 @@
+# Maestro kill-test flow (T035, quickstart V8, SC-009).
+# Run on a device with models installed:  maestro test tests/e2e/guardrail.yaml
+#
+# Verifies Principle III end-to-end: killing the app at either review screen
+# persists NOTHING (transcript screen) / only the already-confirmed note
+# (expense screen).
+appId: com.vaultnote.app
+---
+# --- Scenario 1: kill at transcript review → nothing persisted -------------
+- launchApp:
+    clearState: false
+- tapOn: "Capture"
+- tapOn: "Record voice note"
+# speak "lunch at warung padang forty five thousand" while recording
+- waitForAnimationToEnd:
+    timeout: 8000
+- tapOn: "Stop"
+- assertVisible: "Review transcript"
+- killApp
+- launchApp
+- tapOn: "Notes"
+# The transcript was never confirmed: no new note may exist.
+- assertVisible: "No notes yet"
+
+# --- Scenario 2: kill at expense review → note kept, no expense ------------
+- tapOn: "Capture"
+- tapOn: "Record voice note"
+- waitForAnimationToEnd:
+    timeout: 8000
+- tapOn: "Stop"
+- assertVisible: "Review transcript"
+- tapOn: "Confirm"
+- assertVisible: "Review expense"
+- killApp
+- launchApp
+- tapOn: "Notes"
+# The confirmed note exists…
+- assertNotVisible: "No notes yet"
+- tapOn: "Expenses"
+# …but the unapproved expense does not.
+- assertVisible: "No expenses yet"

@@ -117,11 +117,20 @@ export async function startTranscription(options: TranscribeOptions): Promise<Li
   let committedText = '';
   let lastNonCommitted = '';
   let streamError: unknown = null;
+  // Full-session copy for the non-streaming fallback (16 kHz mono f32 ≈ 64 KB/s).
+  const recordedChunks: Float32Array[] = [];
 
   const consumer = (async () => {
     try {
       for await (const update of module.stream({ language: options.language, useVAD: true })) {
-        committedText = update.committed.text;
+        const next = update.committed.text;
+        // The native side may report committed text cumulatively or as
+        // finalized segments — support both.
+        if (next.startsWith(committedText)) {
+          committedText = next;
+        } else if (next.trim()) {
+          committedText = `${committedText} ${next}`.trim();
+        }
         lastNonCommitted = update.nonCommitted.text;
         options.onPartial?.(committedText, lastNonCommitted);
       }
@@ -132,7 +141,10 @@ export async function startTranscription(options: TranscribeOptions): Promise<Li
 
   let capture: AudioCaptureSession;
   try {
-    capture = await startAudioCapture((chunk) => module.streamInsert(chunk));
+    capture = await startAudioCapture((chunk) => {
+      recordedChunks.push(new Float32Array(chunk)); // copy: native reuses buffers
+      module.streamInsert(chunk);
+    });
   } catch (error) {
     module.streamStop();
     await consumer;
@@ -154,7 +166,28 @@ export async function startTranscription(options: TranscribeOptions): Promise<Li
       if (streamError) {
         throw VaultNoteError.wrap(streamError, 'INFERENCE_FAILED', 'Transcription failed');
       }
-      const text = [committedText, lastNonCommitted].join(' ').replace(/\s+/g, ' ').trim();
+      let text = [committedText, lastNonCommitted].join(' ').replace(/\s+/g, ' ').trim();
+
+      if (!text && recordedChunks.length > 0) {
+        // Streaming/VAD yielded nothing (common for short clips): fall back
+        // to one-shot transcription over the buffered waveform.
+        const total = recordedChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        const waveform = new Float32Array(total);
+        let offset = 0;
+        for (const chunk of recordedChunks) {
+          waveform.set(chunk, offset);
+          offset += chunk.length;
+        }
+        sttBusy = true;
+        try {
+          const result = await module.transcribe(waveform, { language: options.language });
+          text = result.text.trim();
+        } catch {
+          // fall through with empty text; confidence 0 flags it in review
+        } finally {
+          sttBusy = false;
+        }
+      }
       return {
         text,
         language: options.language,
