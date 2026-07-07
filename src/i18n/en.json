@@ -43,6 +43,7 @@
     "expenseTitle": "Review expense",
     "expenseHint": "Check the extracted details before saving. Nothing is stored until you approve.",
     "lowConfidence": "Some fields may be inaccurate — please double-check.",
+    "detectingExpense": "Note saved — checking for expenses…",
     "merchant": "Merchant",
     "amount": "Amount",
     "date": "Date",

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
+import * as AiService from '@/services/ai-service';
 import * as NoteService from '@/services/note-service';
 import { useProposalStore } from '@/stores/proposal';
 import { useAppTheme } from '@/theme/provider';
@@ -20,6 +21,7 @@ export default function TranscriptReviewScreen() {
   const transcript = useProposalStore((store) => store.transcript);
   const [text, setText] = useState(transcript?.text ?? '');
   const [saving, setSaving] = useState(false);
+  const [detecting, setDetecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!transcript) {
@@ -36,20 +38,40 @@ export default function TranscriptReviewScreen() {
   const confirm = async () => {
     if (saving) return;
     setSaving(true);
+    setError(null);
+
+    // 1. The user-approved transcript becomes a note (FR-007).
+    let noteId: string;
     try {
       const note = await NoteService.create({ body: text, source: 'voice' });
-      const store = useProposalStore.getState();
-      store.setLinkedNoteId(note.id);
-      store.setTranscript(null);
-      // TODO(T034): run AiService.detectExpense(text) here and route to
-      // /review/expense when a spending mention is found. Until then the
-      // flow ends with the saved note.
-      store.reset();
-      router.dismissAll();
+      noteId = note.id;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       setSaving(false);
+      return;
     }
+
+    // 2. FR-026: detect a spending mention and propose an expense through the
+    //    same review gate. The note is already safe — extraction failure or
+    //    "no expense found" both end the flow with just the note.
+    const store = useProposalStore.getState();
+    store.setLinkedNoteId(noteId);
+    store.setTranscript(null);
+    store.setStage('expense_detecting');
+    setDetecting(true);
+    try {
+      const proposal = await AiService.detectExpense(text);
+      if (proposal) {
+        store.setExpense(proposal);
+        store.setStage('expense_review');
+        router.replace('/review/expense');
+        return;
+      }
+    } catch {
+      // Extraction is best-effort here; the confirmed note is untouched.
+    }
+    store.reset();
+    router.dismissAll();
   };
 
   return (
@@ -93,7 +115,7 @@ export default function TranscriptReviewScreen() {
           disabled={saving || text.trim().length === 0}
           style={[styles.button, styles.confirm, { backgroundColor: tokens.accent }]}>
           <Text style={{ color: tokens.onAccent, fontWeight: '600' }}>
-            {saving ? t('common.loading') : t('common.confirm')}
+            {detecting ? t('review.detectingExpense') : saving ? t('common.loading') : t('common.confirm')}
           </Text>
         </TouchableOpacity>
       </View>
