@@ -14,7 +14,7 @@ import {
 
 import { ExpoResourceFetcher } from 'react-native-executorch-expo-resource-fetcher';
 
-import { startAudioCapture, type AudioCaptureSession } from '@/ai/audio-capture';
+import { startAudioCapture } from '@/ai/audio-capture';
 import { MODEL_MANIFEST, manifestEntry } from '@/ai/model-manifest';
 import { orchestrator } from '@/ai/orchestrator';
 import { buildExpenseExtractionMessages } from '@/ai/prompts';
@@ -87,25 +87,84 @@ function registerStt(): void {
   });
 }
 
-export interface LiveTranscription {
-  /** Finish: stop the mic, flush the stream, resolve the final proposal. */
-  stop: () => Promise<TranscriptProposal>;
-  /** Abort: stop everything and discard all audio/text (Principle III). */
-  cancel: () => Promise<void>;
+/**
+ * A finished mic recording, held IN MEMORY ONLY (proposal store) until the
+ * flow ends — powers both transcription and the review screen's re-listen.
+ * 16 kHz mono f32 ≈ 64 KB/s, so even minutes-long memos are small.
+ */
+export interface Recording {
+  waveform: Float32Array;
+  durationMs: number;
+  /** Max |sample| across the session; ~0 means the mic delivered silence. */
+  peakLevel: number;
 }
 
-export interface TranscribeOptions {
-  language: 'en' | 'id';
-  /** Live partial results: stable prefix + in-flight tail. */
-  onPartial?: (committed: string, nonCommitted: string) => void;
+export interface RecordingSession {
+  stop: () => Promise<Recording>;
+  cancel: () => Promise<void>;
+  durationMs: () => number;
 }
+
+/** Record the mic into memory (FR-006). No model involvement yet. */
+export async function startRecording(options?: {
+  /** Live input level 0–1 per chunk (~10×/s) — drives the mic meter. */
+  onLevel?: (level: number) => void;
+}): Promise<RecordingSession> {
+  const chunks: Float32Array[] = [];
+  let peakLevel = 0;
+
+  const capture = await startAudioCapture((chunk) => {
+    // Copy: the native recorder may reuse its buffer between callbacks.
+    chunks.push(new Float32Array(chunk));
+    let chunkPeak = 0;
+    for (let i = 0; i < chunk.length; i++) {
+      const magnitude = Math.abs(chunk[i]);
+      if (magnitude > chunkPeak) chunkPeak = magnitude;
+    }
+    if (chunkPeak > peakLevel) peakLevel = chunkPeak;
+    options?.onLevel?.(chunkPeak);
+  });
+
+  return {
+    durationMs: () => capture.durationMs(),
+    async stop(): Promise<Recording> {
+      const durationMs = capture.durationMs();
+      await capture.stop();
+      const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+      const waveform = new Float32Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        waveform.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return { waveform, durationMs, peakLevel };
+    },
+    async cancel(): Promise<void> {
+      await capture.stop();
+      chunks.length = 0;
+    },
+  };
+}
+
+const SILENCE_PEAK = 0.003;
 
 /**
- * Start a live mic → Whisper streaming session (FR-006). The returned
- * handle's stop() resolves with the final transcript proposal for the
- * review screen (FR-007); nothing is persisted here.
+ * One-shot Whisper transcription over a finished recording (FR-006) — the
+ * library's primary, most reliable decode path. The caller shows a
+ * "transcribing" screen while this runs; the result goes to the review gate
+ * (FR-007). Nothing is persisted here.
  */
-export async function startTranscription(options: TranscribeOptions): Promise<LiveTranscription> {
+export async function transcribeRecording(
+  recording: Recording,
+  options: { language: 'en' | 'id' }
+): Promise<TranscriptProposal> {
+  if (recording.waveform.length === 0 || recording.peakLevel < SILENCE_PEAK) {
+    throw new VaultNoteError(
+      'VALIDATION',
+      'No audio was captured — check that the microphone works and try again'
+    );
+  }
+
   registerStt();
   await orchestrator.acquire('stt');
   const module = stt;
@@ -114,93 +173,23 @@ export async function startTranscription(options: TranscribeOptions): Promise<Li
   }
 
   sttBusy = true;
-  let committedText = '';
-  let lastNonCommitted = '';
-  let streamError: unknown = null;
-  // Full-session copy for the non-streaming fallback (16 kHz mono f32 ≈ 64 KB/s).
-  const recordedChunks: Float32Array[] = [];
-
-  const consumer = (async () => {
-    try {
-      for await (const update of module.stream({ language: options.language, useVAD: true })) {
-        const next = update.committed.text;
-        // The native side may report committed text cumulatively or as
-        // finalized segments — support both.
-        if (next.startsWith(committedText)) {
-          committedText = next;
-        } else if (next.trim()) {
-          committedText = `${committedText} ${next}`.trim();
-        }
-        lastNonCommitted = update.nonCommitted.text;
-        options.onPartial?.(committedText, lastNonCommitted);
-      }
-    } catch (error) {
-      streamError = error;
-    }
-  })();
-
-  let capture: AudioCaptureSession;
   try {
-    capture = await startAudioCapture((chunk) => {
-      recordedChunks.push(new Float32Array(chunk)); // copy: native reuses buffers
-      module.streamInsert(chunk);
-    });
+    const result = await module.transcribe(recording.waveform, { language: options.language });
+    const text = result.text.replace(/\s+/g, ' ').trim();
+    return {
+      text,
+      language: options.language,
+      // Whisper exposes no calibrated confidence; empty/very short output for
+      // a non-trivial recording is the observable low-quality signal.
+      confidence:
+        text.length === 0 ? 0 : recording.durationMs > 3_000 && text.length < 5 ? 0.3 : 0.9,
+      durationMs: recording.durationMs,
+    };
   } catch (error) {
-    module.streamStop();
-    await consumer;
+    throw VaultNoteError.wrap(error, 'INFERENCE_FAILED', 'Transcription failed');
+  } finally {
     sttBusy = false;
-    throw error;
   }
-
-  const finish = async (): Promise<void> => {
-    await capture.stop();
-    module.streamStop();
-    await consumer;
-    sttBusy = false;
-  };
-
-  return {
-    async stop(): Promise<TranscriptProposal> {
-      const durationMs = capture.durationMs();
-      await finish();
-      if (streamError) {
-        throw VaultNoteError.wrap(streamError, 'INFERENCE_FAILED', 'Transcription failed');
-      }
-      let text = [committedText, lastNonCommitted].join(' ').replace(/\s+/g, ' ').trim();
-
-      if (!text && recordedChunks.length > 0) {
-        // Streaming/VAD yielded nothing (common for short clips): fall back
-        // to one-shot transcription over the buffered waveform.
-        const total = recordedChunks.reduce((sum, chunk) => sum + chunk.length, 0);
-        const waveform = new Float32Array(total);
-        let offset = 0;
-        for (const chunk of recordedChunks) {
-          waveform.set(chunk, offset);
-          offset += chunk.length;
-        }
-        sttBusy = true;
-        try {
-          const result = await module.transcribe(waveform, { language: options.language });
-          text = result.text.trim();
-        } catch {
-          // fall through with empty text; confidence 0 flags it in review
-        } finally {
-          sttBusy = false;
-        }
-      }
-      return {
-        text,
-        language: options.language,
-        // Whisper exposes no calibrated confidence; empty/very short output
-        // for a non-trivial recording is the observable low-quality signal.
-        confidence: text.length === 0 ? 0 : durationMs > 3_000 && text.length < 5 ? 0.3 : 0.9,
-        durationMs,
-      };
-    },
-    async cancel(): Promise<void> {
-      await finish();
-    },
-  };
 }
 
 // ---------------------------------------------------------------------------

@@ -1,8 +1,10 @@
+import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
+import { playWaveform, type Playback } from '@/ai/audio-playback';
 import * as AiService from '@/services/ai-service';
 import * as NoteService from '@/services/note-service';
 import { useProposalStore } from '@/stores/proposal';
@@ -19,10 +21,33 @@ export default function TranscriptReviewScreen() {
   const { tokens } = useAppTheme();
   const { t } = useTranslation();
   const transcript = useProposalStore((store) => store.transcript);
+  const recording = useProposalStore((store) => store.recording);
   const [text, setText] = useState(transcript?.text ?? '');
   const [saving, setSaving] = useState(false);
   const [detecting, setDetecting] = useState(false);
+  const [playing, setPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const playback = useRef<Playback | null>(null);
+
+  // Stop audio when leaving the screen.
+  useEffect(() => {
+    return () => playback.current?.stop();
+  }, []);
+
+  const togglePlayback = () => {
+    if (playing) {
+      playback.current?.stop();
+      return;
+    }
+    if (!recording) return;
+    setPlaying(true);
+    const player = playWaveform(recording.waveform);
+    playback.current = player;
+    void player.done.then(() => {
+      playback.current = null;
+      setPlaying(false);
+    });
+  };
 
   if (!transcript) {
     // Deep link / stale navigation: nothing to review.
@@ -82,10 +107,28 @@ export default function TranscriptReviewScreen() {
 
       {transcript.confidence < LOW_CONFIDENCE && (
         <View style={[styles.banner, { backgroundColor: tokens.categoryColors.peach.fill }]}>
-          <Text style={{ color: tokens.background === '#1C1B22' ? tokens.background : '#8F5E12' }}>
-            {t('review.lowConfidence')}
-          </Text>
+          <Text style={{ color: '#8F5E12' }}>{t('review.lowConfidence')}</Text>
         </View>
+      )}
+
+      {recording && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={t('review.reListen')}
+          onPress={togglePlayback}
+          style={[styles.playRow, { backgroundColor: tokens.surface }]}>
+          <Ionicons
+            name={playing ? 'stop-circle' : 'play-circle'}
+            size={28}
+            color={tokens.accentText}
+          />
+          <Text style={{ color: tokens.textPrimary, fontWeight: '500' }}>
+            {playing ? t('review.stopListening') : t('review.reListen')}
+          </Text>
+          <Text style={{ color: tokens.textSecondary, marginLeft: 'auto' }}>
+            {Math.round(recording.durationMs / 1000)}s
+          </Text>
+        </TouchableOpacity>
       )}
 
       <ScrollView style={styles.editorWrap}>
@@ -127,6 +170,14 @@ const styles = StyleSheet.create({
   container: { flex: 1, padding: 16, gap: 12 },
   hint: { fontSize: 13, lineHeight: 18 },
   banner: { borderRadius: 10, padding: 12 },
+  playRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
   editorWrap: { flex: 1 },
   editor: {
     borderRadius: 12,

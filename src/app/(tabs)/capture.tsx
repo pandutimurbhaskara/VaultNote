@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { devBootstrapModels } from '@/ai/dev-bootstrap';
 import * as AiService from '@/services/ai-service';
@@ -13,8 +13,8 @@ import { useAppTheme } from '@/theme/provider';
 type CaptureState =
   | { kind: 'idle' }
   | { kind: 'models-missing'; downloading: boolean; progress: string | null }
-  | { kind: 'recording'; committed: string; nonCommitted: string }
-  | { kind: 'finishing' }
+  | { kind: 'recording'; seconds: number }
+  | { kind: 'transcribing' }
   | { kind: 'error'; message: string };
 
 export default function CaptureScreen() {
@@ -22,12 +22,19 @@ export default function CaptureScreen() {
   const { t } = useTranslation();
   const locale = useSettingsStore((store) => store.settings.locale);
   const [state, setState] = useState<CaptureState>({ kind: 'idle' });
-  const session = useRef<AiService.LiveTranscription | null>(null);
+  const session = useRef<AiService.RecordingSession | null>(null);
+  const ticker = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const clearTicker = () => {
+    if (ticker.current) clearInterval(ticker.current);
+    ticker.current = null;
+  };
 
   // Leaving the tab mid-recording discards everything (Principle III).
   useFocusEffect(
     useCallback(() => {
       return () => {
+        clearTicker();
         void session.current?.cancel();
         session.current = null;
       };
@@ -40,12 +47,12 @@ export default function CaptureScreen() {
         setState({ kind: 'models-missing', downloading: false, progress: null });
         return;
       }
-      setState({ kind: 'recording', committed: '', nonCommitted: '' });
-      session.current = await AiService.startTranscription({
-        language: locale.startsWith('id') ? 'id' : 'en',
-        onPartial: (committed, nonCommitted) =>
-          setState({ kind: 'recording', committed, nonCommitted }),
-      });
+      session.current = await AiService.startRecording();
+      setState({ kind: 'recording', seconds: 0 });
+      ticker.current = setInterval(() => {
+        const active = session.current;
+        if (active) setState({ kind: 'recording', seconds: Math.floor(active.durationMs() / 1000) });
+      }, 500);
     } catch (error) {
       setState({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
     }
@@ -55,10 +62,16 @@ export default function CaptureScreen() {
     const active = session.current;
     if (!active) return;
     session.current = null;
-    setState({ kind: 'finishing' });
+    clearTicker();
+    // Requested flow: stop → transcribing progress screen → review screen.
+    setState({ kind: 'transcribing' });
     try {
-      const proposal = await active.stop();
+      const recording = await active.stop();
+      const proposal = await AiService.transcribeRecording(recording, {
+        language: locale.startsWith('id') ? 'id' : 'en',
+      });
       const store = useProposalStore.getState();
+      store.setRecording(recording); // powers re-listen on the review screen
       store.setTranscript(proposal);
       store.setStage('transcript_review');
       setState({ kind: 'idle' });
@@ -71,6 +84,7 @@ export default function CaptureScreen() {
   const cancelRecording = async () => {
     const active = session.current;
     session.current = null;
+    clearTicker();
     setState({ kind: 'idle' });
     useProposalStore.getState().reset();
     await active?.cancel();
@@ -118,37 +132,41 @@ export default function CaptureScreen() {
             </TouchableOpacity>
           )}
         </View>
-      ) : state.kind === 'recording' || state.kind === 'finishing' ? (
+      ) : state.kind === 'recording' ? (
         <View style={styles.recording}>
-          <Text style={[styles.status, { color: tokens.accentText }]}>
-            {state.kind === 'finishing' ? t('capture.transcribing') : t('capture.listening')}
-          </Text>
-          <ScrollView style={[styles.transcript, { backgroundColor: tokens.surface }]}>
-            <Text style={{ color: tokens.textPrimary, fontSize: 16, lineHeight: 24 }}>
-              {state.kind === 'recording' ? state.committed : ''}
-              {state.kind === 'recording' && state.nonCommitted ? (
-                <Text style={{ color: tokens.textSecondary }}> {state.nonCommitted}</Text>
-              ) : null}
-            </Text>
-          </ScrollView>
-          {state.kind === 'recording' && (
-            <View style={styles.recordingActions}>
-              <TouchableOpacity
-                accessibilityRole="button"
-                accessibilityLabel={t('common.cancel')}
-                onPress={cancelRecording}
-                style={[styles.secondaryButton, { backgroundColor: tokens.surfaceAlt }]}>
-                <Text style={{ color: tokens.textPrimary }}>{t('common.cancel')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                accessibilityRole="button"
-                accessibilityLabel={t('capture.stop')}
-                onPress={stopRecording}
-                style={[styles.stopButton, { backgroundColor: tokens.categoryColors.rose.fill }]}>
-                <Ionicons name="stop" size={30} color={tokens.categoryColors.rose.text} />
-              </TouchableOpacity>
+          <View style={styles.recordingCenter}>
+            <View style={[styles.pulse, { backgroundColor: tokens.categoryColors.rose.fill }]}>
+              <Ionicons name="mic" size={40} color={tokens.categoryColors.rose.text} />
             </View>
-          )}
+            <Text style={[styles.timer, { color: tokens.textPrimary }]}>
+              {formatSeconds(state.seconds)}
+            </Text>
+            <Text style={{ color: tokens.textSecondary }}>{t('capture.listening')}</Text>
+          </View>
+          <View style={styles.recordingActions}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={t('common.cancel')}
+              onPress={cancelRecording}
+              style={[styles.secondaryButton, { backgroundColor: tokens.surfaceAlt }]}>
+              <Text style={{ color: tokens.textPrimary }}>{t('common.cancel')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={t('capture.stop')}
+              onPress={stopRecording}
+              style={[styles.stopButton, { backgroundColor: tokens.categoryColors.rose.fill }]}>
+              <Ionicons name="stop" size={30} color={tokens.categoryColors.rose.text} />
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : state.kind === 'transcribing' ? (
+        <View style={styles.recordingCenter}>
+          <ActivityIndicator size="large" color={tokens.accentText} />
+          <Text style={[styles.timer, { color: tokens.textPrimary }]}>
+            {t('capture.transcribing')}
+          </Text>
+          <Text style={{ color: tokens.textSecondary }}>{t('capture.onDeviceHint')}</Text>
         </View>
       ) : (
         <View style={styles.idle}>
@@ -171,6 +189,12 @@ export default function CaptureScreen() {
   );
 }
 
+function formatSeconds(total: number): string {
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1, padding: 16 },
   idle: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
@@ -184,8 +208,15 @@ const styles = StyleSheet.create({
   },
   error: { textAlign: 'center', paddingHorizontal: 16 },
   recording: { flex: 1, gap: 16 },
-  status: { fontSize: 16, fontWeight: '600', textAlign: 'center', marginTop: 8 },
-  transcript: { flex: 1, borderRadius: 12, padding: 16 },
+  recordingCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
+  pulse: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  timer: { fontSize: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
   recordingActions: {
     flexDirection: 'row',
     justifyContent: 'center',
