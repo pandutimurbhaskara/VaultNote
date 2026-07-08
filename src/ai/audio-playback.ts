@@ -13,6 +13,21 @@ export interface Playback {
   done: Promise<void>;
 }
 
+/** Decode a recorded audio file into a mono waveform (then delete the file). */
+export async function decodeAudioFile(
+  path: string
+): Promise<{ waveform: Float32Array; sampleRate: number; durationMs: number }> {
+  const context = new AudioContext();
+  try {
+    const buffer = await context.decodeAudioData(path);
+    // Copy out of the native buffer so it can be released.
+    const waveform = new Float32Array(buffer.getChannelData(0));
+    return { waveform, sampleRate: buffer.sampleRate, durationMs: buffer.duration * 1000 };
+  } finally {
+    void context.close().catch(() => undefined);
+  }
+}
+
 export function playWaveform(waveform: Float32Array, sampleRate = CAPTURE_SAMPLE_RATE): Playback {
   const context = new AudioContext();
   const buffer = context.createBuffer(1, waveform.length, sampleRate);

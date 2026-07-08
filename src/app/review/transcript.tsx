@@ -26,12 +26,22 @@ export default function TranscriptReviewScreen() {
   const [saving, setSaving] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [positionMs, setPositionMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const playback = useRef<Playback | null>(null);
+  const positionTicker = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const clearPositionTicker = () => {
+    if (positionTicker.current) clearInterval(positionTicker.current);
+    positionTicker.current = null;
+  };
 
   // Stop audio when leaving the screen.
   useEffect(() => {
-    return () => playback.current?.stop();
+    return () => {
+      clearPositionTicker();
+      playback.current?.stop();
+    };
   }, []);
 
   const togglePlayback = () => {
@@ -41,11 +51,19 @@ export default function TranscriptReviewScreen() {
     }
     if (!recording) return;
     setPlaying(true);
-    const player = playWaveform(recording.waveform);
+    setPositionMs(0);
+    const startedAt = Date.now();
+    positionTicker.current = setInterval(
+      () => setPositionMs(Math.min(Date.now() - startedAt, recording.durationMs)),
+      100
+    );
+    const player = playWaveform(recording.waveform, recording.sampleRate);
     playback.current = player;
     void player.done.then(() => {
       playback.current = null;
+      clearPositionTicker();
       setPlaying(false);
+      setPositionMs(0);
     });
   };
 
@@ -114,20 +132,38 @@ export default function TranscriptReviewScreen() {
       {recording && (
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={t('review.reListen')}
+          accessibilityLabel={playing ? t('review.stopListening') : t('review.reListen')}
           onPress={togglePlayback}
           style={[styles.playRow, { backgroundColor: tokens.surface }]}>
-          <Ionicons
-            name={playing ? 'stop-circle' : 'play-circle'}
-            size={28}
-            color={tokens.accentText}
-          />
-          <Text style={{ color: tokens.textPrimary, fontWeight: '500' }}>
-            {playing ? t('review.stopListening') : t('review.reListen')}
-          </Text>
-          <Text style={{ color: tokens.textSecondary, marginLeft: 'auto' }}>
-            {Math.round(recording.durationMs / 1000)}s
-          </Text>
+          <View style={styles.playHeader}>
+            <Ionicons
+              name={playing ? 'stop-circle' : 'play-circle'}
+              size={28}
+              color={tokens.accentText}
+            />
+            <Text style={{ color: tokens.textPrimary, fontWeight: '500' }}>
+              {playing ? t('review.stopListening') : t('review.reListen')}
+            </Text>
+            <Text
+              style={{
+                color: tokens.textSecondary,
+                marginLeft: 'auto',
+                fontVariant: ['tabular-nums'],
+              }}>
+              {formatMs(playing ? positionMs : 0)} / {formatMs(recording.durationMs)}
+            </Text>
+          </View>
+          <View style={[styles.progressTrack, { backgroundColor: tokens.surfaceAlt }]}>
+            <View
+              style={[
+                styles.progressFill,
+                {
+                  backgroundColor: tokens.accent,
+                  width: `${recording.durationMs > 0 ? Math.min(100, (positionMs / recording.durationMs) * 100) : 0}%`,
+                },
+              ]}
+            />
+          </View>
         </TouchableOpacity>
       )}
 
@@ -166,18 +202,26 @@ export default function TranscriptReviewScreen() {
   );
 }
 
+function formatMs(ms: number): string {
+  const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1, padding: 16, gap: 12 },
   hint: { fontSize: 13, lineHeight: 18 },
   banner: { borderRadius: 10, padding: 12 },
   playRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
     borderRadius: 10,
     paddingHorizontal: 14,
     paddingVertical: 10,
+    gap: 8,
   },
+  playHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  progressTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
+  progressFill: { height: 6, borderRadius: 3 },
   editorWrap: { flex: 1 },
   editor: {
     borderRadius: 12,

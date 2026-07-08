@@ -14,7 +14,10 @@ import {
 
 import { ExpoResourceFetcher } from 'react-native-executorch-expo-resource-fetcher';
 
-import { startAudioCapture } from '@/ai/audio-capture';
+import { File as FsFile } from 'expo-file-system';
+
+import { CAPTURE_SAMPLE_RATE, resampleLinear, startAudioCapture } from '@/ai/audio-capture';
+import { decodeAudioFile } from '@/ai/audio-playback';
 import { MODEL_MANIFEST, manifestEntry } from '@/ai/model-manifest';
 import { orchestrator } from '@/ai/orchestrator';
 import { buildExpenseExtractionMessages } from '@/ai/prompts';
@@ -95,6 +98,8 @@ function registerStt(): void {
 export interface Recording {
   waveform: Float32Array;
   durationMs: number;
+  /** ACTUAL capture rate; playback uses this, Whisper gets 16 kHz. */
+  sampleRate: number;
   /** Max |sample| across the session; ~0 means the mic delivered silence. */
   peakLevel: number;
 }
@@ -105,17 +110,19 @@ export interface RecordingSession {
   durationMs: () => number;
 }
 
-/** Record the mic into memory (FR-006). No model involvement yet. */
+/**
+ * Record the mic (FR-006). The audio is written to a native WAV (gapless;
+ * the JS event bridge drops chunks under load) and decoded straight back
+ * into memory on stop — the temp file is deleted immediately, so the audio
+ * only ever LIVES in memory once the session ends (Principle III).
+ */
 export async function startRecording(options?: {
   /** Live input level 0–1 per chunk (~10×/s) — drives the mic meter. */
   onLevel?: (level: number) => void;
 }): Promise<RecordingSession> {
-  const chunks: Float32Array[] = [];
   let peakLevel = 0;
 
   const capture = await startAudioCapture((chunk) => {
-    // Copy: the native recorder may reuse its buffer between callbacks.
-    chunks.push(new Float32Array(chunk));
     let chunkPeak = 0;
     for (let i = 0; i < chunk.length; i++) {
       const magnitude = Math.abs(chunk[i]);
@@ -128,22 +135,36 @@ export async function startRecording(options?: {
   return {
     durationMs: () => capture.durationMs(),
     async stop(): Promise<Recording> {
-      const durationMs = capture.durationMs();
-      await capture.stop();
-      const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-      const waveform = new Float32Array(total);
-      let offset = 0;
-      for (const chunk of chunks) {
-        waveform.set(chunk, offset);
-        offset += chunk.length;
+      const file = await capture.stop();
+      if (!file.path) {
+        throw new VaultNoteError('INFERENCE_FAILED', 'The recorder produced no audio file');
       }
-      return { waveform, durationMs, peakLevel };
+      try {
+        const decoded = await decodeAudioFile(file.path);
+        return {
+          waveform: decoded.waveform,
+          durationMs: Math.round(decoded.durationMs),
+          sampleRate: decoded.sampleRate,
+          peakLevel,
+        };
+      } finally {
+        deleteRecordingFile(file.path);
+      }
     },
     async cancel(): Promise<void> {
-      await capture.stop();
-      chunks.length = 0;
+      const file = await capture.stop();
+      if (file.path) deleteRecordingFile(file.path);
     },
   };
+}
+
+function deleteRecordingFile(path: string): void {
+  try {
+    const file = new FsFile(path.startsWith('file://') ? path : `file://${path}`);
+    if (file.exists) file.delete();
+  } catch {
+    // Cache-directory temp file; the OS reclaims it eventually.
+  }
 }
 
 const SILENCE_PEAK = 0.003;
@@ -190,7 +211,9 @@ export async function transcribeRecording(
 
   sttBusy = true;
   try {
-    const result = await module.transcribe(recording.waveform, { language: options.language });
+    // Whisper strictly expects 16 kHz; repair any device-rate mismatch.
+    const waveform = resampleLinear(recording.waveform, recording.sampleRate, CAPTURE_SAMPLE_RATE);
+    const result = await module.transcribe(waveform, { language: options.language });
     const text = result.text.replace(/\s+/g, ' ').trim();
     return {
       text,
