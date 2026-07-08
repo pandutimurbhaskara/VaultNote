@@ -149,6 +149,26 @@ export async function startRecording(options?: {
 const SILENCE_PEAK = 0.003;
 
 /**
+ * Acquire a model and return its module, self-healing when the orchestrator
+ * believes the model is loaded but the JS-side reference is gone (happens
+ * after Metro Fast Refresh re-evaluates this module): force one
+ * release+reload cycle before giving up.
+ */
+async function ensureModel<T>(key: ModelKey, get: () => T | null, label: string): Promise<T> {
+  await orchestrator.acquire(key);
+  let module = get();
+  if (!module) {
+    await orchestrator.release(key);
+    await orchestrator.acquire(key);
+    module = get();
+  }
+  if (!module) {
+    throw new VaultNoteError('MODEL_MISSING', `${label} model failed to load`);
+  }
+  return module;
+}
+
+/**
  * One-shot Whisper transcription over a finished recording (FR-006) — the
  * library's primary, most reliable decode path. The caller shows a
  * "transcribing" screen while this runs; the result goes to the review gate
@@ -166,11 +186,7 @@ export async function transcribeRecording(
   }
 
   registerStt();
-  await orchestrator.acquire('stt');
-  const module = stt;
-  if (!module) {
-    throw new VaultNoteError('MODEL_MISSING', 'Speech-to-text model failed to load');
-  }
+  const module = await ensureModel('stt', () => stt, 'Speech-to-text');
 
   sttBusy = true;
   try {
@@ -246,10 +262,7 @@ async function runExtraction(
   sourceText: string,
   context: ExtractionContext
 ): Promise<ExpenseProposal | null> {
-  const module = llm;
-  if (!module) {
-    throw new VaultNoteError('MODEL_MISSING', 'Extraction model failed to load');
-  }
+  const module = await ensureModel('llm', () => llm, 'Extraction');
   const messages = buildExpenseExtractionMessages(sourceText, context);
   llmBusy = true;
   try {

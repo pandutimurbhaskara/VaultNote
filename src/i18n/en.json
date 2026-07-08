@@ -31,6 +31,7 @@
     "stop": "Stop",
     "scanReceipt": "Scan receipt",
     "listening": "Listening…",
+    "noSignal": "No microphone signal — check mic settings",
     "transcribing": "Transcribing on device…",
     "onDeviceHint": "Everything stays on your device. This can take a moment.",
     "modelRequiredTitle": "AI model required",

@@ -22,6 +22,7 @@ export default function CaptureScreen() {
   const { t } = useTranslation();
   const locale = useSettingsStore((store) => store.settings.locale);
   const [state, setState] = useState<CaptureState>({ kind: 'idle' });
+  const [level, setLevel] = useState(0);
   const session = useRef<AiService.RecordingSession | null>(null);
   const ticker = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -47,7 +48,7 @@ export default function CaptureScreen() {
         setState({ kind: 'models-missing', downloading: false, progress: null });
         return;
       }
-      session.current = await AiService.startRecording();
+      session.current = await AiService.startRecording({ onLevel: setLevel });
       setState({ kind: 'recording', seconds: 0 });
       ticker.current = setInterval(() => {
         const active = session.current;
@@ -141,7 +142,21 @@ export default function CaptureScreen() {
             <Text style={[styles.timer, { color: tokens.textPrimary }]}>
               {formatSeconds(state.seconds)}
             </Text>
-            <Text style={{ color: tokens.textSecondary }}>{t('capture.listening')}</Text>
+            <View style={[styles.levelTrack, { backgroundColor: tokens.surfaceAlt }]}>
+              <View
+                style={[
+                  styles.levelFill,
+                  {
+                    backgroundColor:
+                      level < 0.01 ? tokens.categoryColors.rose.fill : tokens.categoryColors.mint.fill,
+                    width: `${Math.min(100, Math.round(Math.sqrt(level) * 120))}%`,
+                  },
+                ]}
+              />
+            </View>
+            <Text style={{ color: tokens.textSecondary }}>
+              {level < 0.01 ? t('capture.noSignal') : t('capture.listening')}
+            </Text>
           </View>
           <View style={styles.recordingActions}>
             <TouchableOpacity
@@ -217,6 +232,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   timer: { fontSize: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  levelTrack: { width: 200, height: 8, borderRadius: 4, overflow: 'hidden' },
+  levelFill: { height: 8, borderRadius: 4 },
   recordingActions: {
     flexDirection: 'row',
     justifyContent: 'center',
