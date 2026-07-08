@@ -194,4 +194,6 @@ export interface AppSettings {
   currency: string; // ISO 4217, e.g. 'IDR'
   locale: string; // BCP 47, e.g. 'id-ID'
   themeMode: 'system' | 'light' | 'dark';
+  /** Whisper decode language — the runtime cannot auto-detect (v0.9.x). */
+  sttLanguage: 'en' | 'id';
 }

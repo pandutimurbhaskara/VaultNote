@@ -20,7 +20,8 @@ type CaptureState =
 export default function CaptureScreen() {
   const { tokens } = useAppTheme();
   const { t } = useTranslation();
-  const locale = useSettingsStore((store) => store.settings.locale);
+  const sttLanguage = useSettingsStore((store) => store.settings.sttLanguage);
+  const updateSetting = useSettingsStore((store) => store.update);
   const [state, setState] = useState<CaptureState>({ kind: 'idle' });
   const [level, setLevel] = useState(0);
   const session = useRef<AiService.RecordingSession | null>(null);
@@ -68,9 +69,7 @@ export default function CaptureScreen() {
     setState({ kind: 'transcribing' });
     try {
       const recording = await active.stop();
-      const proposal = await AiService.transcribeRecording(recording, {
-        language: locale.startsWith('id') ? 'id' : 'en',
-      });
+      const proposal = await AiService.transcribeRecording(recording, { language: sttLanguage });
       const store = useProposalStore.getState();
       store.setRecording(recording); // powers re-listen on the review screen
       store.setTranscript(proposal);
@@ -198,6 +197,32 @@ export default function CaptureScreen() {
             <Ionicons name="mic" size={44} color={tokens.onAccent} />
           </TouchableOpacity>
           <Text style={{ color: tokens.textSecondary }}>{t('capture.record')}</Text>
+
+          <View style={styles.languageRow}>
+            {(['id', 'en'] as const).map((language) => {
+              const active = sttLanguage === language;
+              return (
+                <TouchableOpacity
+                  key={language}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => void updateSetting('sttLanguage', language)}
+                  style={[
+                    styles.languageChip,
+                    { backgroundColor: active ? tokens.accent : tokens.surface },
+                  ]}>
+                  <Text
+                    style={{
+                      color: active ? tokens.onAccent : tokens.textSecondary,
+                      fontWeight: '600',
+                      fontSize: 13,
+                    }}>
+                    {language === 'id' ? t('capture.langIndonesian') : t('capture.langEnglish')}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
         </View>
       )}
     </View>
@@ -234,6 +259,8 @@ const styles = StyleSheet.create({
   timer: { fontSize: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
   levelTrack: { width: 200, height: 8, borderRadius: 4, overflow: 'hidden' },
   levelFill: { height: 8, borderRadius: 4 },
+  languageRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  languageChip: { borderRadius: 16, paddingHorizontal: 14, paddingVertical: 7 },
   recordingActions: {
     flexDirection: 'row',
     justifyContent: 'center',

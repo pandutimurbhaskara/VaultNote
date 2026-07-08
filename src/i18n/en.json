@@ -32,6 +32,8 @@
     "scanReceipt": "Scan receipt",
     "listening": "Listening…",
     "noSignal": "No microphone signal — check mic settings",
+    "langIndonesian": "🇮🇩 Indonesia",
+    "langEnglish": "🇬🇧 English",
     "transcribing": "Transcribing on device…",
     "onDeviceHint": "Everything stays on your device. This can take a moment.",
     "modelRequiredTitle": "AI model required",

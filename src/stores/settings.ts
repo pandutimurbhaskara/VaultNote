@@ -11,6 +11,7 @@ const DEFAULTS: AppSettings = {
   currency: 'IDR',
   locale: 'id-ID',
   themeMode: 'system',
+  sttLanguage: 'id',
 };
 
 interface SettingsState {
@@ -36,6 +37,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         currency: stored.currency ?? DEFAULTS.currency,
         locale: stored.locale ?? DEFAULTS.locale,
         themeMode: isThemeMode(stored.themeMode) ? stored.themeMode : DEFAULTS.themeMode,
+        sttLanguage: stored.sttLanguage === 'en' ? 'en' : DEFAULTS.sttLanguage,
       },
       hydrated: true,
     });
