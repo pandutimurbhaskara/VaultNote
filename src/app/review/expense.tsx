@@ -19,6 +19,12 @@ import type { Category } from '@/types';
 
 const LOW_CONFIDENCE = 0.6;
 
+interface EditableItem {
+  description: string;
+  quantity: string;
+  amount: string;
+}
+
 /**
  * Expense proposal review gate (FR-011/FR-026, Principle III): the ONLY path
  * from an AI expense proposal to storage. Approve → commitProposal (single
@@ -37,6 +43,13 @@ export default function ExpenseReviewScreen() {
     proposal?.total !== null && proposal !== null
       ? String(toMajorUnits(proposal.total, proposal.currency))
       : ''
+  );
+  const [items, setItems] = useState<EditableItem[]>(() =>
+    (proposal?.items ?? []).map((item) => ({
+      description: item.description,
+      quantity: String(item.quantity),
+      amount: proposal ? String(toMajorUnits(item.amount, proposal.currency)) : '',
+    }))
   );
   const [date, setDate] = useState(proposal?.spentAt ?? '');
   const [categoryId, setCategoryId] = useState(
@@ -69,6 +82,13 @@ export default function ExpenseReviewScreen() {
       if (!Number.isFinite(major) || major <= 0) {
         throw new Error(t('review.amount'));
       }
+      const parsedItems = items
+        .filter((item) => item.description.trim())
+        .map((item) => ({
+          description: item.description.trim(),
+          quantity: Number(item.quantity.replace(',', '.')) || 1,
+          amount: toMinorUnits(Number(item.amount.replace(',', '.')) || 0, proposal.currency),
+        }));
       await ExpenseService.commitProposal({
         expense: {
           categoryId,
@@ -79,14 +99,7 @@ export default function ExpenseReviewScreen() {
             ? date
             : new Date().toISOString().slice(0, 10),
           source: proposal.sourceKind,
-          // Items are carried as extracted; editing rows arrives with T039.
-          items: proposal.items.length
-            ? proposal.items.map(({ description, quantity, amount }) => ({
-                description,
-                quantity,
-                amount,
-              }))
-            : undefined,
+          items: parsedItems.length ? parsedItems : undefined,
         },
         existingNoteId: linkedNoteId ?? undefined,
       });
@@ -99,6 +112,29 @@ export default function ExpenseReviewScreen() {
   };
 
   const decimals = currencyDecimals(proposal.currency);
+
+  const updateItem = (index: number, field: keyof EditableItem, value: string) => {
+    setItems(items.map((item, i) => (i === index ? { ...item, [field]: value } : item)));
+  };
+
+  // Live Σ(items) vs total check (data-model.md: user resolves mismatches
+  // here, before commitProposal enforces the invariant).
+  const itemsTotalMinor = items
+    .filter((item) => item.description.trim())
+    .reduce(
+      (sum, item) =>
+        sum +
+        Math.round(
+          toMinorUnits(Number(item.amount.replace(',', '.')) || 0, proposal.currency) *
+            (Number(item.quantity.replace(',', '.')) || 1)
+        ),
+      0
+    );
+  const enteredTotalMinor = toMinorUnits(Number(amountText.replace(',', '.')) || 0, proposal.currency);
+  const itemsMismatch =
+    itemsTotalMinor > 0 && enteredTotalMinor > 0 && itemsTotalMinor !== enteredTotalMinor
+      ? itemsTotalMinor
+      : null;
 
   return (
     <ScrollView
@@ -167,22 +203,65 @@ export default function ExpenseReviewScreen() {
         </View>
       </Field>
 
-      {proposal.items.length > 0 && (
-        <Field label={t('review.items')} tokens={tokens}>
-          <View style={[styles.items, { backgroundColor: tokens.surface }]}>
-            {proposal.items.map((item, index) => (
-              <View key={index} style={styles.itemRow}>
-                <Text style={{ color: tokens.textPrimary, flex: 1 }} numberOfLines={1}>
-                  {item.quantity !== 1 ? `${item.quantity}× ` : ''}
-                  {item.description}
-                </Text>
-                <Text style={{ color: tokens.textSecondary }}>
-                  {formatAmount(item.amount, proposal.currency, 'id-ID')}
-                </Text>
-              </View>
-            ))}
-          </View>
-        </Field>
+      <Field label={t('review.items')} tokens={tokens}>
+        <View style={[styles.items, { backgroundColor: tokens.surface }]}>
+          {items.map((item, index) => (
+            <View key={index} style={styles.itemRow}>
+              <TextInput
+                value={item.description}
+                onChangeText={(value) => updateItem(index, 'description', value)}
+                placeholder={t('review.itemDescription')}
+                placeholderTextColor={tokens.textSecondary}
+                style={[styles.itemInput, styles.itemDescription, { color: tokens.textPrimary }]}
+              />
+              <TextInput
+                value={item.quantity}
+                onChangeText={(value) => updateItem(index, 'quantity', value)}
+                keyboardType="decimal-pad"
+                placeholder="1"
+                placeholderTextColor={tokens.textSecondary}
+                style={[styles.itemInput, styles.itemQuantity, { color: tokens.textPrimary }]}
+              />
+              <TextInput
+                value={item.amount}
+                onChangeText={(value) => updateItem(index, 'amount', value)}
+                keyboardType={decimals > 0 ? 'decimal-pad' : 'number-pad'}
+                placeholder="0"
+                placeholderTextColor={tokens.textSecondary}
+                style={[styles.itemInput, styles.itemAmount, { color: tokens.textPrimary }]}
+              />
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={`${t('common.delete')} ${item.description}`}
+                onPress={() => setItems(items.filter((_, i) => i !== index))}
+                hitSlop={8}>
+                <Text style={{ color: tokens.categoryColors.rose.text, fontSize: 18 }}>×</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => setItems([...items, { description: '', quantity: '1', amount: '' }])}
+            style={styles.addItem}>
+            <Text style={{ color: tokens.accentText, fontWeight: '500' }}>
+              + {t('review.addItem')}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </Field>
+
+      {itemsMismatch !== null && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          onPress={() => setAmountText(String(toMajorUnits(itemsMismatch, proposal.currency)))}
+          style={[styles.banner, { backgroundColor: tokens.categoryColors.peach.fill }]}>
+          <Text style={{ color: '#8F5E12' }}>
+            {t('review.totalMismatch')}{' '}
+            {t('review.useItemsTotal', {
+              total: formatAmount(itemsMismatch, proposal.currency, 'id-ID'),
+            })}
+          </Text>
+        </TouchableOpacity>
       )}
 
       <View style={[styles.source, { backgroundColor: tokens.surfaceAlt }]}>
@@ -246,7 +325,12 @@ const styles = StyleSheet.create({
   categoryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   categoryChip: { borderRadius: 16, paddingHorizontal: 12, paddingVertical: 7 },
   items: { borderRadius: 10, padding: 12, gap: 8 },
-  itemRow: { flexDirection: 'row', gap: 12 },
+  itemRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  itemInput: { paddingVertical: 6, paddingHorizontal: 4, fontSize: 14 },
+  itemDescription: { flex: 1 },
+  itemQuantity: { width: 42, textAlign: 'center' },
+  itemAmount: { width: 90, textAlign: 'right' },
+  addItem: { paddingTop: 4 },
   source: { borderRadius: 10, padding: 12 },
   actions: { flexDirection: 'row', gap: 12, marginTop: 4 },
   button: { flex: 1, borderRadius: 12, paddingVertical: 14, alignItems: 'center' },

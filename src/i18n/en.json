@@ -56,7 +56,10 @@
     "category": "Category",
     "items": "Items",
     "total": "Total",
-    "totalMismatch": "Line items don't add up to the total. Adjust items or the total."
+    "totalMismatch": "Line items don't add up to the total.",
+    "useItemsTotal": "Tap to use the items total: {{total}}",
+    "itemDescription": "Item",
+    "addItem": "Add item"
   },
   "expenses": {
     "emptyTitle": "No expenses yet",

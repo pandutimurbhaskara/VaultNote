@@ -365,23 +365,17 @@ async function runExtraction(
   }
 }
 
-/**
- * Detect a spending mention in a confirmed transcript and propose a
- * structured expense (FR-026). Returns null when the text contains no
- * spending event. Structured output is prompt-based → retry once before
- * failing (research.md R2).
- */
-export async function detectExpense(transcript: string): Promise<ExpenseProposal | null> {
-  if (!transcript.trim()) return null;
-  registerLlm();
-  const context = await extractionContext('voice');
-
+/** Structured output is prompt-based → retry once before failing (R2). */
+async function extractWithRetry(
+  sourceText: string,
+  context: ExtractionContext
+): Promise<ExpenseProposal | null> {
   return orchestrator.withModel('llm', async () => {
     try {
-      return await runExtraction(transcript, context);
+      return await runExtraction(sourceText, context);
     } catch (firstError) {
       try {
-        return await runExtraction(transcript, context);
+        return await runExtraction(sourceText, context);
       } catch {
         throw VaultNoteError.wrap(
           firstError,
@@ -391,4 +385,49 @@ export async function detectExpense(transcript: string): Promise<ExpenseProposal
       }
     }
   });
+}
+
+/**
+ * Detect a spending mention in a confirmed transcript and propose a
+ * structured expense (FR-026). Returns null when the text contains no
+ * spending event.
+ */
+export async function detectExpense(transcript: string): Promise<ExpenseProposal | null> {
+  if (!transcript.trim()) return null;
+  registerLlm();
+  const context = await extractionContext('voice');
+  return extractWithRetry(transcript, context);
+}
+
+const MIN_RECEIPT_TEXT_CHARS = 12;
+
+/**
+ * Receipt image → structured expense proposal (T038, FR-010): sequential
+ * OCR → (heavy slot released) → LLM parse, per research.md R3 — the two
+ * heavy models never co-reside. Throws VALIDATION on unreadable images so
+ * the UI can offer manual entry (spec edge case).
+ */
+export async function parseReceipt(imageUri: string): Promise<ExpenseProposal> {
+  const ocrResult = await ocr(imageUri); // exclusive slot, auto-released
+
+  const text = ocrResult.text.trim();
+  if (text.length < MIN_RECEIPT_TEXT_CHARS) {
+    throw new VaultNoteError(
+      'VALIDATION',
+      'Could not read enough text from this image — try a clearer photo or enter the expense manually'
+    );
+  }
+
+  registerLlm();
+  const context = await extractionContext('receipt');
+  const proposal = await extractWithRetry(text, context);
+  if (!proposal) {
+    // A receipt IS a spending record; "no expense found" means the model
+    // failed to understand the OCR text.
+    throw new VaultNoteError(
+      'INFERENCE_FAILED',
+      'Could not extract an expense from this receipt — you can enter it manually'
+    );
+  }
+  return proposal;
 }
