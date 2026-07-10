@@ -6,6 +6,7 @@
  */
 import {
   LLMModule,
+  OCRModule,
   SpeechToTextModule,
   fixAndValidateStructuredOutput,
   type SpeechToTextModelConfig,
@@ -29,7 +30,13 @@ import {
 import { getDb } from '@/db';
 import { VaultNoteError } from '@/lib/errors';
 import { useSettingsStore } from '@/stores/settings';
-import type { Category, ExpenseProposal, ModelKey, TranscriptProposal } from '@/types';
+import type {
+  Category,
+  ExpenseProposal,
+  ModelKey,
+  OcrResult,
+  TranscriptProposal,
+} from '@/types';
 
 // ---------------------------------------------------------------------------
 // Readiness (gates AI entry points — FR-019/FR-021)
@@ -228,6 +235,67 @@ export async function transcribeRecording(
     throw VaultNoteError.wrap(error, 'INFERENCE_FAILED', 'Transcription failed');
   } finally {
     sttBusy = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Receipt OCR (T037, FR-009) — HEAVY: ~1.4 GB peak on Android (research R3);
+// the orchestrator's exclusive slot guarantees it never co-resides with the
+// LLM.
+// ---------------------------------------------------------------------------
+
+type OcrNamedSources = Parameters<typeof OCRModule.fromModelName>[0];
+
+let ocrModule: OCRModule | null = null;
+let ocrBusy = false;
+let ocrRegistered = false;
+
+function registerOcr(): void {
+  if (ocrRegistered) return;
+  ocrRegistered = true;
+  orchestrator.register({
+    key: 'ocr-detector',
+    weight: 'heavy',
+    isBusy: () => ocrBusy,
+    async load() {
+      ocrModule = await OCRModule.fromModelName(
+        manifestEntry('ocr-detector').config as OcrNamedSources
+      );
+    },
+    async unload() {
+      ocrModule?.delete();
+      ocrModule = null;
+    },
+  });
+}
+
+/**
+ * On-device text extraction from a receipt image. Acquires the exclusive
+ * heavy slot and RELEASES it immediately after — the LLM parse that usually
+ * follows needs the memory (sequential pipeline, research.md R3).
+ */
+export async function ocr(imageUri: string): Promise<OcrResult> {
+  registerOcr();
+  try {
+    return await orchestrator.withModel('ocr-detector', async () => {
+      const module = await ensureModel('ocr-detector', () => ocrModule, 'Receipt OCR');
+      ocrBusy = true;
+      try {
+        const detections = await module.forward(imageUri);
+        // Reading order: top-to-bottom, then left-to-right.
+        const ordered = [...detections].sort(
+          (a, b) => a.bbox.y1 - b.bbox.y1 || a.bbox.x1 - b.bbox.x1
+        );
+        return {
+          text: ordered.map((detection) => detection.text).join('\n'),
+          blocks: ordered.map(({ text, score }) => ({ text, score })),
+        };
+      } finally {
+        ocrBusy = false;
+      }
+    });
+  } catch (error) {
+    throw VaultNoteError.wrap(error, 'INFERENCE_FAILED', 'Receipt text extraction failed');
   }
 }
 
